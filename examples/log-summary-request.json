@@ -1,0 +1,53 @@
+{
+  "events": [
+    {
+      "event_id": "E001",
+      "timestamp": "2026-11-26T11:04:58Z",
+      "service": "checkout",
+      "level": "INFO",
+      "event": "checkout_started",
+      "message": "Checkout started for synthetic order-101."
+    },
+    {
+      "event_id": "E002",
+      "timestamp": "2026-11-26T11:04:59Z",
+      "service": "payment",
+      "level": "WARN",
+      "event": "provider_slow",
+      "message": "Payment provider latency exceeded the warning threshold."
+    },
+    {
+      "event_id": "E003",
+      "timestamp": "2026-11-26T11:05:01Z",
+      "service": "payment",
+      "level": "ERROR",
+      "event": "provider_timeout",
+      "message": "Payment request for order-101 timed out after 3000 ms."
+    },
+    {
+      "event_id": "E004",
+      "timestamp": "2026-11-26T11:05:02Z",
+      "service": "checkout",
+      "level": "ERROR",
+      "event": "checkout_failed",
+      "message": "Order-101 could not complete after a payment timeout."
+    },
+    {
+      "event_id": "E005",
+      "timestamp": "2026-11-26T11:05:03Z",
+      "service": "payment",
+      "level": "CRITICAL",
+      "event": "provider_unavailable",
+      "message": "Payment provider availability alert triggered."
+    },
+    {
+      "event_id": "E006",
+      "timestamp": "2026-11-26T11:05:04Z",
+      "service": "payment",
+      "level": "INFO",
+      "event": "payment_succeeded",
+      "message": "Payment for synthetic order-102 completed."
+    }
+  ]
+}
+
