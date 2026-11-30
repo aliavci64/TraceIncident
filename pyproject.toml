@@ -11,6 +11,7 @@ requires-python = ">=3.12,<3.15"
 dependencies = [
     "alembic>=1.20,<2",
     "fastapi>=0.165,<1",
+    "httpx2>=2.16,<3",
     "pydantic>=2.10,<3",
     "sqlalchemy>=2.1,<3",
     "uvicorn>=0.34,<1",
@@ -22,7 +23,6 @@ Issues = "https://github.com/aliavci64/TraceIncident/issues"
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.16,<3",
     "mypy>=1.15,<2",
     "pytest>=8.3,<10",
     "pytest-cov>=6,<8",

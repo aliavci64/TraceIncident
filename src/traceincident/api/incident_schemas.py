@@ -36,14 +36,5 @@ class LogEventResponse(BaseModel):
     message: str
 
 
-class PageResponse[T](BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    items: list[T]
-    total: int
-    limit: int
-    offset: int
-
-
 class LogsAddedResponse(BaseModel):
     added_count: int

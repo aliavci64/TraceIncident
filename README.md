@@ -2,7 +2,7 @@
 
 Evidence-driven software incident investigation.
 
-TraceIncident stores incident evidence and prepares verifiable log summaries for software incident investigations. AI-generated investigation and knowledge retrieval are planned.
+TraceIncident stores incident evidence, computes log summaries, and generates structured investigation reports through a local model. Knowledge retrieval and tool-driven investigations are planned.
 
 ## Current capabilities
 
@@ -13,11 +13,15 @@ TraceIncident stores incident evidence and prepares verifiable log summaries for
 - Paginated incident and evidence lists, with summaries computed from stored evidence.
 - Atomic evidence batches: conflicting IDs reject the entire batch without partial writes.
 - Versioned database migrations with Alembic.
+- Local Ollama integration with schema-validated findings, hypotheses, missing evidence, and next checks.
+- Citation validation against the exact evidence selected for a report.
+- Persistent report history, evidence snapshots, prompt/schema versions, and model metadata.
+- Failed generation attempts are recorded separately from insufficient-evidence reports.
 - Input validation for required fields, timezone-aware ISO timestamps, supported severity levels, unique evidence IDs, and batch size.
 - Domain logic independent of HTTP and model providers.
 - Unit and API integration tests, linting, formatting, strict type checking, and a dependency lockfile.
 
-This is a local development service. It does not yet authenticate users, diagnose root causes, or call an LLM.
+This is a local development service without authentication. Reports provide tentative hypotheses, not confirmed root causes. Verifying that a citation exists does not prove that its associated statement is supported by the evidence.
 
 ## Requirements and setup
 
@@ -47,6 +51,9 @@ The default development server listens on the local machine only.
 | POST | /api/v1/incidents/{incident_id}/logs | Attach a validated log batch |
 | GET | /api/v1/incidents/{incident_id}/logs | List evidence in ingestion order |
 | GET | /api/v1/incidents/{incident_id}/summary | Summarize all stored evidence |
+| POST | /api/v1/incidents/{incident_id}/reports | Generate and save a report |
+| GET | /api/v1/incidents/{incident_id}/reports | List report history |
+| GET | /api/v1/incidents/{incident_id}/reports/{report_id} | Read a saved report and its evidence snapshot |
 
 Create an incident through the interactive documentation or send:
 
@@ -79,6 +86,44 @@ Expected response:
 
 This endpoint computes a summary without storing the batch. To retain evidence, use the incident-specific logs endpoint. Summaries report observed errors; they do not establish a root cause.
 
+## Local investigation reports
+
+Install [Ollama](https://ollama.com/download) and run its local service with cloud features disabled. If an Ollama application is already serving requests, stop that instance before starting another service on the same port.
+
+~~~bash
+OLLAMA_NO_CLOUD=1 ollama serve
+~~~
+
+In a separate terminal, download a local model once:
+
+~~~bash
+ollama pull qwen3.5:4b
+~~~
+
+Model inference runs on the local machine and does not require a paid API subscription. The application never installs models automatically. Its Ollama endpoint is restricted to loopback addresses; cloud-tagged models and models with remote-host metadata are rejected.
+
+After attaching logs to an incident, use its reports endpoint. An omitted body or an empty object selects all evidence. To select a subset, send:
+
+~~~json
+{"event_ids": ["E003", "E004"]}
+~~~
+
+Each request can select up to 100 events. The rendered prompt, including the output schema, is limited to 16,000 UTF-8 bytes. Oversized requests return 413 rather than silently dropping evidence. Unknown selected IDs return 422. Reports retain their original evidence snapshot when additional logs are attached later.
+
+Reports contain findings and hypotheses with event ID references, missing evidence, and suggested checks. A model response with invalid JSON, an invalid schema, or references outside the snapshot is rejected. An incident without evidence produces an insufficient-evidence report without calling a model; its provider is recorded as none.
+
+Generation is synchronous and has no automatic retry. The default network timeout is 180 seconds. An unavailable service or missing model returns 503; a timeout returns 504; an invalid model response returns 502. These failures include a report_id for the saved failed attempt. Report history remains readable without a running model service.
+
+The database retains the exact prompt messages and raw generated text for debugging. API responses expose the validated document and evidence snapshot, along with provider/model identifiers, the preflight model digest, prompt/schema versions, duration, and token counts when supplied by Ollama. These records support inspection; they do not guarantee identical output on a later run.
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| TRACEINCIDENT_OLLAMA_BASE_URL | http://127.0.0.1:11434 | Local Ollama endpoint |
+| TRACEINCIDENT_OLLAMA_MODEL | qwen3.5:4b | Installed local model |
+| TRACEINCIDENT_REPORT_TIMEOUT_SECONDS | 180 | Network timeout, up to 300 seconds |
+
+Report prompts currently request English output. Log contents and incident text are treated as untrusted input. The application does not execute generated recommendations.
+
 ## Database configuration
 
 The default database is data/traceincident.db, relative to the working directory. Run commands from the project root. The database directory is created automatically; apply migrations before using incident endpoints.
@@ -97,15 +142,17 @@ uv run --locked pytest --cov --cov-report=term-missing
 uv build
 ~~~
 
-Tests run offline without credentials or model-provider calls. Integration tests migrate temporary databases and never use the development database. They cover persistence across application instances, evidence isolation, atomic batch rejection, and migration upgrade/downgrade behavior. CI runs the checks on pushes and pull requests using Python 3.12, 3.13, and 3.14.
+Tests run offline without credentials, Ollama, or a downloaded model. Network connections are blocked in the default test suite; provider behavior is exercised with an HTTP transport mock. Integration tests migrate temporary databases and never use the development database. They cover persistence, evidence isolation, atomic writes, report validation, failure history, and migration behavior. CI runs the checks on pushes and pull requests using Python 3.12, 3.13, and 3.14.
 
 ## Layout
 
 ~~~text
 src/traceincident/
   api/                  Request validation, HTTP routes, database dependencies
-  domain/               Incident, log, summary, and pagination data
-  services/             Incident operations and deterministic analysis
+  domain/               Incident, evidence, report, and pagination data
+  services/             Incident operations, report generation, deterministic analysis
+  providers/            Local model HTTP integration
+  reporting/            Prompt construction and report document schema
   storage/              SQLAlchemy models, database configuration, persistence
   config.py             Environment-based application settings
   main.py               Application factory

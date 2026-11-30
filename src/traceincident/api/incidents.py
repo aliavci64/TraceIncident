@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Response, status
 
 from traceincident.api.dependencies import get_incident_service
 from traceincident.api.incident_schemas import (
@@ -9,15 +9,13 @@ from traceincident.api.incident_schemas import (
     IncidentResponse,
     LogEventResponse,
     LogsAddedResponse,
-    PageResponse,
 )
+from traceincident.api.pagination import Limit, Offset, PageResponse
 from traceincident.api.schemas import LogSummaryRequest, LogSummaryResponse
 from traceincident.services.incidents import IncidentService
 
 router = APIRouter(prefix="/api/v1/incidents", tags=["incidents"])
 Service = Annotated[IncidentService, Depends(get_incident_service)]
-Limit = Annotated[int, Query(ge=1, le=100)]
-Offset = Annotated[int, Query(ge=0)]
 
 
 @router.post("", response_model=IncidentResponse, status_code=status.HTTP_201_CREATED)

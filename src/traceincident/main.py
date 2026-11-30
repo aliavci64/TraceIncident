@@ -6,6 +6,7 @@ from sqlalchemy.orm import sessionmaker
 
 from traceincident.api.errors import register_exception_handlers
 from traceincident.api.incidents import router as incident_router
+from traceincident.api.reports import router as report_router
 from traceincident.api.routes import api_router, health_router
 from traceincident.config import Settings
 from traceincident.storage.database import create_database_engine
@@ -29,8 +30,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.session_factory = sessionmaker(engine, expire_on_commit=False)
+    app.state.settings = settings
     app.include_router(health_router)
     app.include_router(api_router)
     app.include_router(incident_router)
+    app.include_router(report_router)
     register_exception_handlers(app)
     return app
