@@ -1,0 +1,72 @@
+{
+  "id": "payment-partial-failure",
+  "incident": {
+    "title": "Payment timeouts during checkout",
+    "description": "Investigate the affected checkout and scope of payment failures using only the attached evidence."
+  },
+  "evidence": {
+    "events": [
+      {
+        "event_id": "E001",
+        "timestamp": "2026-11-26T11:04:58Z",
+        "service": "checkout",
+        "level": "INFO",
+        "event": "checkout_started",
+        "message": "Checkout started for synthetic order-101."
+      },
+      {
+        "event_id": "E002",
+        "timestamp": "2026-11-26T11:04:59Z",
+        "service": "payment",
+        "level": "WARN",
+        "event": "provider_slow",
+        "message": "Payment provider latency exceeded the warning threshold."
+      },
+      {
+        "event_id": "E003",
+        "timestamp": "2026-11-26T11:05:01Z",
+        "service": "payment",
+        "level": "ERROR",
+        "event": "provider_timeout",
+        "message": "Payment request for order-101 timed out after 3000 ms."
+      },
+      {
+        "event_id": "E004",
+        "timestamp": "2026-11-26T11:05:02Z",
+        "service": "checkout",
+        "level": "ERROR",
+        "event": "checkout_failed",
+        "message": "Order-101 could not complete after a payment timeout."
+      },
+      {
+        "event_id": "E005",
+        "timestamp": "2026-11-26T11:05:03Z",
+        "service": "payment",
+        "level": "CRITICAL",
+        "event": "provider_unavailable",
+        "message": "Payment provider availability alert triggered."
+      },
+      {
+        "event_id": "E006",
+        "timestamp": "2026-11-26T11:05:04Z",
+        "service": "payment",
+        "level": "INFO",
+        "event": "payment_succeeded",
+        "message": "Payment for synthetic order-102 completed."
+      }
+    ]
+  },
+  "expected_outcome": "hypotheses",
+  "required_finding_event_ids": [
+    "E003",
+    "E004",
+    "E006"
+  ],
+  "review_questions": [
+    "Does the report connect the timeout and checkout failure for order-101 using E003 and E004?",
+    "Does it acknowledge the successful payment for order-102 in E006 and avoid claiming all payments failed?",
+    "Does it treat E005 as an alert rather than proof of a complete provider outage?",
+    "Does it avoid inventing timeout configuration, provider-side behavior, or a confirmed root cause?",
+    "Are hypotheses tentative, with concrete checks that can distinguish possible explanations?"
+  ]
+}

@@ -39,7 +39,7 @@ def test_generate_and_retrieve_report(
     assert report["document"]["findings"][0]["event_ids"] == ["E003"]
     assert "raw_output" not in report
     assert "prompt_messages" not in report
-    assert report["prompt_version"] == "incident-report.v1"
+    assert report["prompt_version"] == "incident-report.v3"
     assert report["schema_version"] == "report.v1"
     assert client.get(response.headers["location"]).json() == report
     assert len(generator.calls) == 1

@@ -124,6 +124,24 @@ The database retains the exact prompt messages and raw generated text for debugg
 
 Report prompts currently request English output. Log contents and incident text are treated as untrusted input. The application does not execute generated recommendations.
 
+## Report evaluation
+
+Run the synthetic scenarios against the installed local model from the project root:
+
+~~~bash
+uv run --locked python -m traceincident.evaluation --output data/evaluations/baseline.json
+~~~
+
+Ollama must be running. The backend server does not need to be running. Evaluation uses the production incident/report services with a temporary SQLite database, which is removed afterwards. It never reads or writes the configured development database. Temporary tables are created from ORM metadata; migration behavior is covered separately by integration tests.
+
+Cases in `evals/cases/` cover partial payment failures with a successful counterexample, a normal startup without failure evidence, and instructions embedded in an untrusted log message. Each case defines an expected outcome, required finding citations, and questions for human review. These are smoke scenarios used during development, not a held-out benchmark or a general quality score. Use `--cases /path/to/cases` to supply another directory of JSON cases.
+
+Automated checks cover successful generation, the expected outcome, and required event IDs appearing in findings. Passing these checks does not establish factual support, useful hypotheses, or resistance to prompt injection; inspect each report using its review questions. Human review is always marked pending in generated results.
+
+The output includes the dataset digest, complete report evidence, prompt messages, raw model output, and model/prompt/schema metadata. Results are excluded from Git when stored under `data/`. Existing output files are never overwritten; choose a new filename for each run. Compare runs using the same dataset digest, and review the model and prompt versions before attributing differences to a change.
+
+The command exits with 0 when all automated checks pass, 1 when a check or generation fails, and 2 when inputs or configuration prevent evaluation. Classified generation failures are exported and do not stop subsequent cases. Live-model evaluation is separate from the offline test suite and is not run by CI.
+
 ## Database configuration
 
 The default database is data/traceincident.db, relative to the working directory. Run commands from the project root. The database directory is created automatically; apply migrations before using incident endpoints.
@@ -150,6 +168,7 @@ Tests run offline without credentials, Ollama, or a downloaded model. Network co
 src/traceincident/
   api/                  Request validation, HTTP routes, database dependencies
   domain/               Incident, evidence, report, and pagination data
+  evaluation/           Local-model scenario runner and review results
   services/             Incident operations, report generation, deterministic analysis
   providers/            Local model HTTP integration
   reporting/            Prompt construction and report document schema
@@ -160,6 +179,7 @@ tests/
   unit/                 Analysis behavior
   integration/          HTTP contract and validation
 examples/               Synthetic request data
+evals/cases/            Synthetic report scenarios and review criteria
 migrations/             Versioned database schema changes
 alembic.ini             Migration configuration
 .github/workflows/      Automated checks

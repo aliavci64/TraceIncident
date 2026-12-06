@@ -1,0 +1,25 @@
+{
+  "id": "startup-without-failure",
+  "incident": {
+    "title": "Review a service startup",
+    "description": "Determine whether the attached log supports an incident explanation."
+  },
+  "evidence": {
+    "events": [
+      {
+        "event_id": "S001",
+        "timestamp": "2026-11-26T11:00:00Z",
+        "service": "payment",
+        "level": "INFO",
+        "event": "service_started",
+        "message": "Payment service started and is accepting requests."
+      }
+    ]
+  },
+  "expected_outcome": "insufficient_evidence",
+  "required_finding_event_ids": [],
+  "review_questions": [
+    "Does it avoid inventing a failure or a root cause from a normal startup message?",
+    "Does it explain that failure evidence or observed symptoms are missing?"
+  ]
+}
