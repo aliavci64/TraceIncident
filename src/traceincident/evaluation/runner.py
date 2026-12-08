@@ -1,6 +1,6 @@
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,7 +16,12 @@ from traceincident.evaluation.schemas import (
     EvaluationResult,
 )
 from traceincident.services.incidents import IncidentService
-from traceincident.services.reports import ReportGenerator, ReportService
+from traceincident.services.reports import (
+    MAX_REPORT_EVENTS,
+    ReportGenerator,
+    ReportService,
+    prepare_messages,
+)
 from traceincident.storage.database import create_database_engine
 from traceincident.storage.incidents import SqlAlchemyIncidentStore
 from traceincident.storage.models import Base
@@ -69,7 +74,11 @@ def check_report(case: EvaluationCase, run: ReportRun) -> CaseResult:
     )
 
 
-def evaluate(cases: Sequence[EvaluationCase], generator: ReportGenerator) -> EvaluationResult:
+def evaluate(
+    cases: Sequence[EvaluationCase],
+    generator: ReportGenerator,
+    checkpoint: Callable[[EvaluationResult], None] | None = None,
+) -> EvaluationResult:
     if not cases:
         raise ValueError("At least one evaluation case is required")
     serialized = json.dumps(
@@ -78,13 +87,20 @@ def evaluate(cases: Sequence[EvaluationCase], generator: ReportGenerator) -> Eva
         ensure_ascii=False,
         separators=(",", ":"),
     )
-    results = []
+    result = EvaluationResult(
+        dataset_digest=hashlib.sha256(serialized.encode("utf-8")).hexdigest(),
+        status="running",
+        total_cases=len(cases),
+        results=[],
+    )
     with TemporaryDirectory(prefix="traceincident-evaluation-") as directory:
         engine = create_database_engine(f"sqlite:///{Path(directory) / 'evaluation.db'}")
         try:
             Base.metadata.create_all(engine)
             sessions = sessionmaker(engine, expire_on_commit=False)
-            reports = ReportService(SqlAlchemyReportStore(sessions), generator)
+            store = SqlAlchemyReportStore(sessions)
+            reports = ReportService(store, generator)
+            incidents_to_evaluate = []
             for case in cases:
                 with sessions() as session:
                     incidents = IncidentService(SqlAlchemyIncidentStore(session))
@@ -92,13 +108,20 @@ def evaluate(cases: Sequence[EvaluationCase], generator: ReportGenerator) -> Eva
                     incidents.append_logs(
                         incident.id, [event.to_domain() for event in case.evidence.events]
                     )
+                prepare_messages(store.load_snapshot(incident.id, None, MAX_REPORT_EVENTS))
+                incidents_to_evaluate.append((case, incident.id))
+            if checkpoint:
+                checkpoint(result.model_copy(deep=True))
+            for case, incident_id in incidents_to_evaluate:
                 try:
-                    run = reports.create(incident.id)
+                    run = reports.create(incident_id)
                 except ReportGenerationError as error:
-                    run = reports.get(incident.id, error.run_id)
-                results.append(check_report(case, run))
+                    run = reports.get(incident_id, error.run_id)
+                result.results.append(check_report(case, run))
+                if len(result.results) == len(cases):
+                    result.status = "completed"
+                if checkpoint:
+                    checkpoint(result.model_copy(deep=True))
         finally:
             engine.dispose()
-    return EvaluationResult(
-        dataset_digest=hashlib.sha256(serialized.encode("utf-8")).hexdigest(), results=results
-    )
+    return result

@@ -11,6 +11,7 @@ from traceincident.domain.reports import (
     ChatMessage,
     EvidenceSnapshot,
     Generation,
+    GenerationDiagnostics,
     GenerationFailure,
     ModelGenerationError,
     ReportContent,
@@ -19,12 +20,22 @@ from traceincident.domain.reports import (
     ReportOutcome,
     ReportRun,
     ReportState,
+    ReportSummary,
 )
 from traceincident.reporting.prompts import PROMPT_VERSION, build_messages
 from traceincident.reporting.schema import SCHEMA_VERSION, ReportDocument
 
 MAX_REPORT_EVENTS = 100
 MAX_PROMPT_BYTES = 16000
+
+
+def prepare_messages(snapshot: EvidenceSnapshot) -> tuple[ChatMessage, ...]:
+    messages = build_messages(snapshot) if snapshot.events else ()
+    if sum(len(message.content.encode("utf-8")) for message in messages) > MAX_PROMPT_BYTES:
+        raise ReportInputError(
+            "prompt_limit_exceeded", "Select fewer events or shorten the incident description"
+        )
+    return messages
 
 
 class ReportStore(Protocol):
@@ -36,7 +47,7 @@ class ReportStore(Protocol):
 
     def get(self, incident_id: UUID, report_id: UUID) -> ReportRun: ...
 
-    def list_reports(self, incident_id: UUID, limit: int, offset: int) -> Page[ReportRun]: ...
+    def list_reports(self, incident_id: UUID, limit: int, offset: int) -> Page[ReportSummary]: ...
 
 
 class ReportGenerator(Protocol):
@@ -53,16 +64,12 @@ class ReportService:
 
     def create(self, incident_id: UUID, event_ids: Sequence[str] | None = None) -> ReportRun:
         snapshot = self.store.load_snapshot(incident_id, event_ids, MAX_REPORT_EVENTS)
-        messages = build_messages(snapshot) if snapshot.events else ()
-        if sum(len(message.content.encode("utf-8")) for message in messages) > MAX_PROMPT_BYTES:
-            raise ReportInputError(
-                "prompt_limit_exceeded", "Select fewer events or shorten the incident description"
-            )
+        messages = prepare_messages(snapshot)
 
         run_id = uuid4()
         created_at = datetime.now(UTC)
         started = perf_counter()
-        generation: Generation | None = None
+        diagnostics = GenerationDiagnostics()
         document: ReportContent | None = None
         failure: GenerationFailure | None = None
 
@@ -77,6 +84,13 @@ class ReportService:
         else:
             try:
                 generation = self.generator.generate(messages)
+                diagnostics = GenerationDiagnostics(
+                    raw_output=generation.content,
+                    model=generation.model,
+                    model_digest=generation.model_digest,
+                    input_tokens=generation.input_tokens,
+                    output_tokens=generation.output_tokens,
+                )
                 try:
                     parsed = ReportDocument.model_validate_json(generation.content)
                 except ValidationError as error:
@@ -88,6 +102,8 @@ class ReportService:
                 document = parsed.to_domain()
             except ModelGenerationError as error:
                 failure = error.code
+                if error.diagnostics is not None:
+                    diagnostics = error.diagnostics
 
         run = ReportRun(
             id=run_id,
@@ -95,19 +111,17 @@ class ReportService:
             state=ReportState.FAILED if failure else ReportState.SUCCEEDED,
             created_at=created_at,
             provider=self.generator.name if snapshot.events else "none",
-            model=generation.model
-            if generation
-            else (self.generator.model if snapshot.events else None),
-            model_digest=generation.model_digest if generation else None,
+            model=diagnostics.model or (self.generator.model if snapshot.events else None),
+            model_digest=diagnostics.model_digest,
             prompt_version=PROMPT_VERSION,
             schema_version=SCHEMA_VERSION,
             prompt_messages=messages,
             snapshot=snapshot,
             document=document,
-            raw_output=generation.content if generation else None,
+            raw_output=diagnostics.raw_output,
             error_code=failure,
-            input_tokens=generation.input_tokens if generation else None,
-            output_tokens=generation.output_tokens if generation else None,
+            input_tokens=diagnostics.input_tokens,
+            output_tokens=diagnostics.output_tokens,
             duration_ms=round((perf_counter() - started) * 1000),
         )
         self.store.save(run)
@@ -118,5 +132,5 @@ class ReportService:
     def get(self, incident_id: UUID, report_id: UUID) -> ReportRun:
         return self.store.get(incident_id, report_id)
 
-    def list_reports(self, incident_id: UUID, limit: int, offset: int) -> Page[ReportRun]:
+    def list_reports(self, incident_id: UUID, limit: int, offset: int) -> Page[ReportSummary]:
         return self.store.list_reports(incident_id, limit, offset)

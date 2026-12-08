@@ -15,13 +15,16 @@ from traceincident.domain.reports import (
     GenerationFailure,
     ReportInputError,
     ReportNotFoundError,
+    ReportOutcome,
     ReportRun,
     ReportState,
+    ReportSummary,
 )
 from traceincident.reporting.prompts import snapshot_to_json
 from traceincident.reporting.schema import ReportDocument
 from traceincident.storage.incidents import SqlAlchemyIncidentStore, log_from_record
 from traceincident.storage.models import LogRecord, ReportRecord
+from traceincident.storage.transactions import commit_write
 
 
 def snapshot_from_json(value: dict[str, Any]) -> EvidenceSnapshot:
@@ -100,28 +103,31 @@ class SqlAlchemyReportStore:
 
     def save(self, run: ReportRun) -> None:
         with self.sessions() as session:
-            session.add(
-                ReportRecord(
-                    id=run.id,
-                    incident_id=run.incident_id,
-                    state=run.state.value,
-                    created_at=run.created_at,
-                    provider=run.provider,
-                    model=run.model,
-                    model_digest=run.model_digest,
-                    prompt_version=run.prompt_version,
-                    schema_version=run.schema_version,
-                    prompt_messages=[asdict(message) for message in run.prompt_messages],
-                    snapshot=snapshot_to_json(run.snapshot),
-                    document=asdict(run.document) if run.document else None,
-                    raw_output=run.raw_output,
-                    error_code=run.error_code.value if run.error_code else None,
-                    input_tokens=run.input_tokens,
-                    output_tokens=run.output_tokens,
-                    duration_ms=run.duration_ms,
+
+            def insert() -> None:
+                session.add(
+                    ReportRecord(
+                        id=run.id,
+                        incident_id=run.incident_id,
+                        state=run.state.value,
+                        created_at=run.created_at,
+                        provider=run.provider,
+                        model=run.model,
+                        model_digest=run.model_digest,
+                        prompt_version=run.prompt_version,
+                        schema_version=run.schema_version,
+                        prompt_messages=[asdict(message) for message in run.prompt_messages],
+                        snapshot=snapshot_to_json(run.snapshot),
+                        document=asdict(run.document) if run.document else None,
+                        raw_output=run.raw_output,
+                        error_code=run.error_code.value if run.error_code else None,
+                        input_tokens=run.input_tokens,
+                        output_tokens=run.output_tokens,
+                        duration_ms=run.duration_ms,
+                    )
                 )
-            )
-            session.commit()
+
+            commit_write(session, insert)
 
     def get(self, incident_id: UUID, report_id: UUID) -> ReportRun:
         with self.sessions() as session:
@@ -136,7 +142,7 @@ class SqlAlchemyReportStore:
                 raise ReportNotFoundError("Report not found")
             return report_from_record(record)
 
-    def list_reports(self, incident_id: UUID, limit: int, offset: int) -> Page[ReportRun]:
+    def list_reports(self, incident_id: UUID, limit: int, offset: int) -> Page[ReportSummary]:
         with self.sessions() as session:
             if SqlAlchemyIncidentStore(session).get(incident_id) is None:
                 raise IncidentNotFoundError(incident_id)
@@ -145,15 +151,41 @@ class SqlAlchemyReportStore:
                 .select_from(ReportRecord)
                 .where(ReportRecord.incident_id == incident_id)
             )
-            records = session.scalars(
-                select(ReportRecord)
+            records = session.execute(
+                select(
+                    ReportRecord.id,
+                    ReportRecord.incident_id,
+                    ReportRecord.state,
+                    ReportRecord.created_at,
+                    ReportRecord.provider,
+                    ReportRecord.model,
+                    ReportRecord.document["outcome"].as_string().label("outcome"),
+                    func.json_array_length(ReportRecord.snapshot, "$.events").label(
+                        "evidence_count"
+                    ),
+                    ReportRecord.error_code,
+                    ReportRecord.prompt_version,
+                    ReportRecord.schema_version,
+                )
                 .where(ReportRecord.incident_id == incident_id)
                 .order_by(ReportRecord.created_at.desc(), ReportRecord.id.desc())
                 .limit(limit)
                 .offset(offset)
             )
             return Page(
-                items=[report_from_record(record) for record in records],
+                items=[
+                    ReportSummary(
+                        **{
+                            **row._mapping,
+                            "state": ReportState(row.state),
+                            "outcome": ReportOutcome(row.outcome) if row.outcome else None,
+                            "error_code": GenerationFailure(row.error_code)
+                            if row.error_code
+                            else None,
+                        }
+                    )
+                    for row in records
+                ],
                 total=total or 0,
                 limit=limit,
                 offset=offset,

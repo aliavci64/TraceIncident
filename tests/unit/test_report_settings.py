@@ -39,7 +39,15 @@ def test_local_model_configuration_from_environment(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("TRACEINCIDENT_OLLAMA_BASE_URL", "http://localhost:11435/")
     monkeypatch.setenv("TRACEINCIDENT_OLLAMA_MODEL", "fixture:latest")
     monkeypatch.setenv("TRACEINCIDENT_REPORT_TIMEOUT_SECONDS", "30")
+    monkeypatch.setenv("TRACEINCIDENT_OLLAMA_REQUEST_TIMEOUT_SECONDS", "12")
     settings = Settings.from_env()
     assert settings.ollama_base_url == "http://localhost:11435/"
     assert settings.ollama_model == "fixture:latest"
     assert settings.report_timeout_seconds == 30
+    assert settings.ollama_request_timeout_seconds == 12
+
+
+@pytest.mark.parametrize("timeout", [0, -1, 301, math.nan, math.inf])
+def test_invalid_request_timeout_is_rejected(timeout: float) -> None:
+    with pytest.raises(ValueError):
+        Settings(ollama_request_timeout_seconds=timeout)

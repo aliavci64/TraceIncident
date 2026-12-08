@@ -1,7 +1,6 @@
 from collections.abc import Iterator
 from typing import Annotated
 
-import httpx2
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
@@ -23,15 +22,14 @@ def get_incident_service(
     return IncidentService(SqlAlchemyIncidentStore(session))
 
 
-def get_report_generator(request: Request) -> Iterator[ReportGenerator]:
+def get_report_generator(request: Request) -> ReportGenerator:
     settings = request.app.state.settings
-    with httpx2.Client(
+    return OllamaReportGenerator(
+        settings.ollama_model,
         base_url=settings.ollama_base_url,
-        timeout=httpx2.Timeout(settings.report_timeout_seconds, connect=3),
-        trust_env=False,
-        follow_redirects=False,
-    ) as client:
-        yield OllamaReportGenerator(client, settings.ollama_model)
+        timeout_seconds=settings.report_timeout_seconds,
+        request_timeout_seconds=settings.ollama_request_timeout_seconds,
+    )
 
 
 def get_report_service(

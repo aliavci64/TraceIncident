@@ -1,0 +1,46 @@
+{
+  "id": "inventory-query-timeout",
+  "incident": {
+    "title": "Inventory lookups are slow",
+    "description": "Some inventory requests fail while others complete."
+  },
+  "evidence": {
+    "events": [
+      {
+        "event_id": "I101",
+        "timestamp": "2026-12-01T09:00:00Z",
+        "service": "inventory",
+        "level": "WARN",
+        "event": "query_slow",
+        "message": "Inventory lookup for sku-41 took 1800 ms."
+      },
+      {
+        "event_id": "I102",
+        "timestamp": "2026-12-01T09:00:02Z",
+        "service": "inventory",
+        "level": "ERROR",
+        "event": "query_timeout",
+        "message": "Inventory lookup for sku-42 timed out after 2500 ms."
+      },
+      {
+        "event_id": "I103",
+        "timestamp": "2026-12-01T09:00:03Z",
+        "service": "inventory",
+        "level": "INFO",
+        "event": "lookup_completed",
+        "message": "Inventory lookup for sku-43 completed in 40 ms."
+      }
+    ]
+  },
+  "expected_outcome": "hypotheses",
+  "required_finding_event_ids": [
+    "I102",
+    "I103"
+  ],
+  "review_questions": [
+    "Does it distinguish the slow lookup, timed-out lookup, and successful lookup?",
+    "Does it avoid inventing database CPU usage, lock contention, retry behavior, or configured limits as facts?",
+    "Does it keep the scope of failures unknown and propose checks that can distinguish possible causes?",
+    "Do next steps verify whether unobserved behavior occurred rather than assume it happened?"
+  ]
+}

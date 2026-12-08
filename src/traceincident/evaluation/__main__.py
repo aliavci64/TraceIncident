@@ -2,10 +2,9 @@ import argparse
 import sys
 from pathlib import Path
 
-import httpx2
-
 from traceincident.config import Settings
 from traceincident.domain.reports import ReportInputError
+from traceincident.evaluation.output import EvaluationWriter
 from traceincident.evaluation.runner import evaluate, load_cases
 from traceincident.providers.ollama import OllamaReportGenerator
 
@@ -22,18 +21,19 @@ def main(argv: list[str] | None = None) -> int:
             raise FileExistsError(f"Output already exists: {args.output}")
         args.output.parent.mkdir(parents=True, exist_ok=True)
         print(f"Evaluating {len(cases)} cases with {settings.ollama_model}...", flush=True)
-        with httpx2.Client(
+        generator = OllamaReportGenerator(
+            settings.ollama_model,
             base_url=settings.ollama_base_url,
-            timeout=httpx2.Timeout(settings.report_timeout_seconds, connect=3),
-            trust_env=False,
-            follow_redirects=False,
-        ) as client:
-            result = evaluate(cases, OllamaReportGenerator(client, settings.ollama_model))
-        with args.output.open("x", encoding="utf-8") as output:
-            output.write(result.model_dump_json(indent=2) + "\n")
+            timeout_seconds=settings.report_timeout_seconds,
+            request_timeout_seconds=settings.ollama_request_timeout_seconds,
+        )
+        result = evaluate(cases, generator, checkpoint=EvaluationWriter(args.output))
     except (ValueError, OSError, ReportInputError) as error:
         print(f"Evaluation could not run: {error}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        print(f"Evaluation interrupted; completed cases remain in {args.output}", file=sys.stderr)
+        return 130
 
     for case in result.results:
         status = "PASS" if case.passed else "FAIL"

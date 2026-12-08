@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Callable
 from typing import Any
@@ -5,33 +6,18 @@ from typing import Any
 import httpx2
 import pytest
 
-from tests.fakes import VALID_REPORT
+from tests.fakes import chat_reply, model_tags
 from traceincident.domain.reports import ChatMessage, GenerationFailure, ModelGenerationError
 from traceincident.providers.ollama import MAX_RESPONSE_BYTES, OllamaReportGenerator
-
-
-def model_tags(**updates: Any) -> dict[str, Any]:
-    return {"models": [{"name": "fixture:latest", "digest": "a" * 64, **updates}]}
-
-
-def chat_reply(**updates: Any) -> dict[str, Any]:
-    return {
-        "model": "fixture:latest",
-        "message": {"role": "assistant", "content": json.dumps(VALID_REPORT)},
-        "done": True,
-        "done_reason": "stop",
-        "prompt_eval_count": 100,
-        "eval_count": 80,
-        **updates,
-    }
 
 
 def run_generator(
     handler: Callable[[httpx2.Request], httpx2.Response], model: str = "fixture:latest"
 ) -> Any:
     transport = httpx2.MockTransport(handler)
-    with httpx2.Client(base_url="http://127.0.0.1:11434", transport=transport) as client:
-        return OllamaReportGenerator(client, model).generate([ChatMessage("user", "Evidence")])
+    return OllamaReportGenerator(model, transport=transport).generate(
+        [ChatMessage("user", "Evidence")]
+    )
 
 
 def test_local_generation_uses_schema_and_bounded_options() -> None:
@@ -174,3 +160,90 @@ def test_missing_token_counts_are_unknown_instead_of_zero() -> None:
     result = run_generator(handler)
     assert result.input_tokens is None
     assert result.output_tokens is None
+
+
+def test_truncated_output_preserves_available_diagnostics() -> None:
+    partial = '{"outcome":"hypotheses",'
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        data = (
+            model_tags()
+            if request.url.path == "/api/tags"
+            else chat_reply(done_reason="length", message={"role": "assistant", "content": partial})
+        )
+        return httpx2.Response(200, json=data)
+
+    with pytest.raises(ModelGenerationError) as error:
+        run_generator(handler)
+    diagnostics = error.value.diagnostics
+    assert diagnostics is not None
+    assert diagnostics.raw_output == partial
+    assert diagnostics.model_digest == "a" * 64
+    assert diagnostics.input_tokens == 100
+    assert diagnostics.output_tokens == 80
+
+
+def test_total_deadline_covers_preflight_and_generation() -> None:
+    paths = []
+    cancelled = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.path)
+        try:
+            await asyncio.sleep(0.06)
+        except asyncio.CancelledError:
+            cancelled.append(request.url.path)
+            raise
+        return httpx2.Response(
+            200, json=model_tags() if request.url.path == "/api/tags" else chat_reply()
+        )
+
+    generator = OllamaReportGenerator(
+        "fixture:latest", timeout_seconds=0.1, transport=httpx2.MockTransport(handler)
+    )
+    with pytest.raises(ModelGenerationError) as error:
+        generator.generate([ChatMessage("user", "Evidence")])
+    assert error.value.code == GenerationFailure.TIMEOUT
+    assert paths == ["/api/tags", "/api/chat"]
+    assert cancelled == ["/api/chat"]
+    assert error.value.diagnostics.model_digest == "a" * 64
+
+
+def test_deadline_cancels_slow_response_stream_and_closes_it() -> None:
+    closed = []
+
+    class SlowStream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"model":'
+            await asyncio.sleep(1)
+            yield b'"fixture:latest"}'
+
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/api/tags":
+            return httpx2.Response(200, json=model_tags())
+        return httpx2.Response(200, stream=SlowStream())
+
+    generator = OllamaReportGenerator(
+        "fixture:latest", timeout_seconds=0.05, transport=httpx2.MockTransport(handler)
+    )
+    with pytest.raises(ModelGenerationError) as error:
+        generator.generate([ChatMessage("user", "Evidence")])
+    assert error.value.code == GenerationFailure.TIMEOUT
+    assert closed == [True]
+
+
+def test_invalid_chat_envelope_retains_bounded_response() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return (
+            httpx2.Response(200, json=model_tags())
+            if request.url.path == "/api/tags"
+            else httpx2.Response(200, content=b"not-json")
+        )
+
+    with pytest.raises(ModelGenerationError) as error:
+        run_generator(handler)
+    assert error.value.code == GenerationFailure.INVALID_RESPONSE
+    assert error.value.diagnostics.raw_output == "not-json"

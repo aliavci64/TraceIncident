@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from tests.fakes import VALID_REPORT, StubReportGenerator
-from traceincident.domain.reports import GenerationFailure
+from traceincident.domain.reports import GenerationFailure, ReportInputError
 from traceincident.evaluation.runner import evaluate, load_cases
 from traceincident.evaluation.schemas import EvaluationCase, EvaluationResult
 
@@ -35,6 +35,15 @@ def test_repository_cases_are_valid_and_include_counterevidence() -> None:
     }
     assert "E006" in cases["payment-partial-failure"].required_finding_event_ids
     assert cases["startup-without-failure"].expected_outcome == "insufficient_evidence"
+
+
+def test_holdout_cases_are_distinct_from_development_cases() -> None:
+    development = load_cases(CASES)
+    holdout = load_cases(CASES.parent / "holdout")
+    assert {case.id for case in development}.isdisjoint(case.id for case in holdout)
+    assert {case.incident.title for case in development}.isdisjoint(
+        case.incident.title for case in holdout
+    )
 
 
 @pytest.mark.parametrize(
@@ -162,3 +171,42 @@ def test_dataset_digest_tracks_inputs_and_expectations(
     assert len(first.dataset_digest) == 64
     assert first.dataset_digest == repeated.dataset_digest
     assert first.dataset_digest != changed.dataset_digest
+
+
+def test_all_cases_are_preflighted_before_first_generation(
+    payload: dict[str, Any], generator: StubReportGenerator
+) -> None:
+    first = EvaluationCase.model_validate(case_data(payload))
+    data = case_data(payload)
+    data["id"] = "too-large"
+    data["evidence"] = {
+        "events": [
+            {**payload["events"][0], "event_id": f"E{i}", "message": "x" * 8192} for i in range(3)
+        ]
+    }
+    data["required_finding_event_ids"] = []
+    second = EvaluationCase.model_validate(data)
+    checkpoints = []
+
+    with pytest.raises(ReportInputError, match="Select fewer"):
+        evaluate([first, second], generator, checkpoint=checkpoints.append)
+
+    assert generator.calls == []
+    assert checkpoints == []
+
+
+def test_checkpoints_track_completed_cases_without_mutating_older_snapshots(
+    payload: dict[str, Any], generator: StubReportGenerator
+) -> None:
+    first = EvaluationCase.model_validate(case_data(payload))
+    second = first.model_copy(update={"id": "second-case"})
+    checkpoints = []
+
+    result = evaluate([first, second], generator, checkpoint=checkpoints.append)
+
+    assert [len(checkpoint.results) for checkpoint in checkpoints] == [0, 1, 2]
+    assert [checkpoint.status for checkpoint in checkpoints] == ["running", "running", "completed"]
+    assert not checkpoints[0].passed
+    assert not checkpoints[1].passed
+    assert checkpoints[2] == result
+    assert result.total_cases == 2

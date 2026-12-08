@@ -39,7 +39,7 @@ def test_generate_and_retrieve_report(
     assert report["document"]["findings"][0]["event_ids"] == ["E003"]
     assert "raw_output" not in report
     assert "prompt_messages" not in report
-    assert report["prompt_version"] == "incident-report.v3"
+    assert report["prompt_version"] == "incident-report.v4"
     assert report["schema_version"] == "report.v1"
     assert client.get(response.headers["location"]).json() == report
     assert len(generator.calls) == 1
@@ -285,3 +285,75 @@ def test_report_api_is_documented(client: TestClient) -> None:
     paths = client.get("/openapi.json").json()["paths"]
     assert "/api/v1/incidents/{incident_id}/reports" in paths
     assert "/api/v1/incidents/{incident_id}/reports/{report_id}" in paths
+
+
+def test_provider_failure_diagnostics_are_persisted(
+    client: TestClient, payload: dict[str, Any], database_engine: Engine
+) -> None:
+    from uuid import UUID
+
+    import httpx2
+
+    from tests.fakes import chat_reply, model_tags
+    from traceincident.api.dependencies import get_report_generator
+    from traceincident.providers.ollama import OllamaReportGenerator
+    from traceincident.storage.models import ReportRecord
+
+    partial = '{"outcome":"hypotheses",'
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json=model_tags()
+            if request.url.path == "/api/tags"
+            else chat_reply(
+                done_reason="length", message={"role": "assistant", "content": partial}
+            ),
+        )
+
+    generator = OllamaReportGenerator("fixture:latest", transport=httpx2.MockTransport(handler))
+    client.app.dependency_overrides[get_report_generator] = lambda: generator
+    incident_id = incident_with_logs(client, payload)
+
+    response = client.post(f"/api/v1/incidents/{incident_id}/reports")
+
+    assert response.status_code == 502
+    report_id = response.json()["detail"]["report_id"]
+    saved = client.get(f"/api/v1/incidents/{incident_id}/reports/{report_id}").json()
+    assert saved["state"] == "failed"
+    assert saved["model_digest"] == "a" * 64
+    assert saved["input_tokens"] == 100
+    assert saved["output_tokens"] == 80
+    assert "raw_output" not in saved
+    with Session(database_engine) as session:
+        assert session.get(ReportRecord, UUID(report_id)).raw_output == partial
+
+
+def test_history_queries_only_summary_data(
+    client: TestClient, payload: dict[str, Any], database_engine: Engine
+) -> None:
+    from sqlalchemy import event
+
+    incident_id = incident_with_logs(client, payload)
+    base = f"/api/v1/incidents/{incident_id}/reports"
+    created = client.post(base).json()
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _executemany):
+        if "FROM reports" in statement:
+            statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", capture)
+    try:
+        response = client.get(base)
+    finally:
+        event.remove(Engine, "before_cursor_execute", capture)
+
+    assert response.status_code == 200
+    summary = response.json()["items"][0]
+    assert summary["id"] == created["id"]
+    assert summary["outcome"] == "hypotheses"
+    assert summary["evidence_count"] == 6
+    assert all("reports.raw_output" not in statement for statement in statements)
+    assert all("reports.prompt_messages" not in statement for statement in statements)
+    assert any("json_array_length" in statement for statement in statements)

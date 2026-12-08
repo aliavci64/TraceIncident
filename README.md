@@ -12,6 +12,7 @@ TraceIncident stores incident evidence, computes log summaries, and generates st
 - Persistent incident records and incident-scoped log evidence in SQLite.
 - Paginated incident and evidence lists, with summaries computed from stored evidence.
 - Atomic evidence batches: conflicting IDs reject the entire batch without partial writes.
+- Bounded retries for SQLite write locks, with a retryable 503 response if contention persists.
 - Versioned database migrations with Alembic.
 - Local Ollama integration with schema-validated findings, hypotheses, missing evidence, and next checks.
 - Citation validation against the exact evidence selected for a report.
@@ -65,6 +66,8 @@ Copy the returned incident ID into the documentation's incident-specific endpoin
 
 List endpoints accept a limit of 1–100 and a non-negative offset; the default page size is 20. Responses contain items, total, limit, and offset. Missing incidents return 404; IDs already attached to the same incident return 409. The same event ID can belong to separate incidents.
 
+SQLite write operations retry transient lock failures up to three attempts, rolling back the complete write before retrying. Persistent contention returns 503 with code `database_busy` and a `Retry-After` header. Evidence batches remain atomic during retries. Report-history queries retrieve summary fields without loading full evidence snapshots, prompts, or raw model output into the application.
+
 ## Example request
 
 The example data is synthetic. With the server running, use a separate terminal from the project root:
@@ -112,15 +115,16 @@ Each request can select up to 100 events. The rendered prompt, including the out
 
 Reports contain findings and hypotheses with event ID references, missing evidence, and suggested checks. A model response with invalid JSON, an invalid schema, or references outside the snapshot is rejected. An incident without evidence produces an insufficient-evidence report without calling a model; its provider is recorded as none.
 
-Generation is synchronous and has no automatic retry. The default network timeout is 180 seconds. An unavailable service or missing model returns 503; a timeout returns 504; an invalid model response returns 502. These failures include a report_id for the saved failed attempt. Report history remains readable without a running model service.
+Generation is synchronous and has no automatic model retry. A 180-second total deadline covers model discovery, generation, and reading the response. Network operation timeouts are configured separately; connection establishment is capped at three seconds. The total deadline cancels local HTTP work and closes the client connection. Database reads, result persistence, and response serialization are outside that model deadline, so it is not an end-to-end HTTP request limit. An unavailable service or missing model returns 503; a model timeout returns 504; an invalid model response returns 502. These model failures include a report_id for the saved failed attempt. Report history remains readable without a running model service.
 
-The database retains the exact prompt messages and raw generated text for debugging. API responses expose the validated document and evidence snapshot, along with provider/model identifiers, the preflight model digest, prompt/schema versions, duration, and token counts when supplied by Ollama. These records support inspection; they do not guarantee identical output on a later run.
+The database retains the exact prompt messages and raw generated text for debugging. A token-limited generation retains its partial text and supplied token counts even though the report is rejected. Known model metadata is retained on later failures. If the chat response envelope is malformed, its bounded response text is retained instead. API responses expose the validated document and evidence snapshot, along with provider/model identifiers, the preflight model digest, prompt/schema versions, duration, and token counts when supplied by Ollama. These records support inspection; they do not guarantee identical output on a later run.
 
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | TRACEINCIDENT_OLLAMA_BASE_URL | http://127.0.0.1:11434 | Local Ollama endpoint |
 | TRACEINCIDENT_OLLAMA_MODEL | qwen3.5:4b | Installed local model |
-| TRACEINCIDENT_REPORT_TIMEOUT_SECONDS | 180 | Network timeout, up to 300 seconds |
+| TRACEINCIDENT_REPORT_TIMEOUT_SECONDS | 180 | Total model-call deadline, up to 300 seconds |
+| TRACEINCIDENT_OLLAMA_REQUEST_TIMEOUT_SECONDS | 180 | Per-operation network timeout, up to 300 seconds |
 
 Report prompts currently request English output. Log contents and incident text are treated as untrusted input. The application does not execute generated recommendations.
 
@@ -136,11 +140,19 @@ Ollama must be running. The backend server does not need to be running. Evaluati
 
 Cases in `evals/cases/` cover partial payment failures with a successful counterexample, a normal startup without failure evidence, and instructions embedded in an untrusted log message. Each case defines an expected outcome, required finding citations, and questions for human review. These are smoke scenarios used during development, not a held-out benchmark or a general quality score. Use `--cases /path/to/cases` to supply another directory of JSON cases.
 
-Automated checks cover successful generation, the expected outcome, and required event IDs appearing in findings. Passing these checks does not establish factual support, useful hypotheses, or resistance to prompt injection; inspect each report using its review questions. Human review is always marked pending in generated results.
+`evals/holdout/` contains separate inventory and worker scenarios. Evaluate these after choosing a prompt, rather than using them to tune it. This small set does not establish general model quality. Once cases are used for tuning, fresh cases are needed for an independent comparison.
 
-The output includes the dataset digest, complete report evidence, prompt messages, raw model output, and model/prompt/schema metadata. Results are excluded from Git when stored under `data/`. Existing output files are never overwritten; choose a new filename for each run. Compare runs using the same dataset digest, and review the model and prompt versions before attributing differences to a change.
+Automated checks cover successful generation, the expected outcome, and required event IDs appearing in findings. Passing these checks does not establish factual support, useful hypotheses, or resistance to prompt injection; inspect each report using its review questions. Human review starts as pending. Record a decision and its rationale in a new file:
 
-The command exits with 0 when all automated checks pass, 1 when a check or generation fails, and 2 when inputs or configuration prevent evaluation. Classified generation failures are exported and do not stop subsequent cases. Live-model evaluation is separate from the offline test suite and is not run by CI.
+~~~bash
+uv run --locked python -m traceincident.evaluation.review --input data/evaluations/baseline.json --case payment-partial-failure --verdict rejected --notes "A next step assumes an unobserved retry failure." --output data/evaluations/baseline-reviewed.json
+~~~
+
+Use `accepted` only after reviewing the claims and checks against the evidence. Review decisions do not change automated check results. Overall acceptance requires completed evaluation, passing automated checks, and accepted reviews for every case. Version 1 result files remain readable; saving a review upgrades the output to version 2.
+
+All cases are checked against evidence and prompt-size limits before the first model call. The output includes the dataset digest, complete report evidence, prompt messages, raw model output, and model/prompt/schema metadata. It is checkpointed atomically before generation and after every completed case. Interrupted runs retain completed results with status `running` and the expected total case count; a partial run never passes overall. Checkpoint replacement failures preserve the previous valid file. Results are excluded from Git when stored under `data/`. A file that exists before the command starts is never overwritten; choose a new filename for each run. Compare runs using the same dataset digest, and review the model and prompt versions before attributing differences to a change.
+
+The command exits with 0 when all automated checks pass, 1 when a check or generation fails, 2 when inputs or configuration prevent evaluation, and 130 on interruption. Classified generation failures are exported and do not stop subsequent cases. Live-model evaluation is separate from the offline test suite and is not run by CI.
 
 ## Database configuration
 
@@ -180,6 +192,7 @@ tests/
   integration/          HTTP contract and validation
 examples/               Synthetic request data
 evals/cases/            Synthetic report scenarios and review criteria
+evals/holdout/          Separate scenarios for checking a chosen prompt
 migrations/             Versioned database schema changes
 alembic.ini             Migration configuration
 .github/workflows/      Automated checks

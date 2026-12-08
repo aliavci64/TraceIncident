@@ -11,6 +11,7 @@ class Settings:
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen3.5:4b"
     report_timeout_seconds: float = 180
+    ollama_request_timeout_seconds: float = 180
 
     def __post_init__(self) -> None:
         url = urlsplit(self.ollama_base_url)
@@ -35,6 +36,11 @@ class Settings:
             or not 0 < self.report_timeout_seconds <= 300
         ):
             raise ValueError("Report timeout must be between 0 and 300 seconds")
+        if (
+            not math.isfinite(self.ollama_request_timeout_seconds)
+            or not 0 < self.ollama_request_timeout_seconds <= 300
+        ):
+            raise ValueError("Ollama request timeout must be between 0 and 300 seconds")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -47,5 +53,8 @@ class Settings:
             ollama_model=os.environ.get("TRACEINCIDENT_OLLAMA_MODEL", defaults.ollama_model),
             report_timeout_seconds=float(
                 os.environ.get("TRACEINCIDENT_REPORT_TIMEOUT_SECONDS", "180")
+            ),
+            ollama_request_timeout_seconds=float(
+                os.environ.get("TRACEINCIDENT_OLLAMA_REQUEST_TIMEOUT_SECONDS", "180")
             ),
         )

@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable, Sequence
+from typing import Any
 
 from traceincident.domain.reports import (
     ChatMessage,
@@ -46,3 +47,19 @@ class StubReportGenerator:
             input_tokens=100,
             output_tokens=80,
         )
+
+
+def model_tags(**updates: Any) -> dict[str, Any]:
+    return {"models": [{"name": "fixture:latest", "digest": "a" * 64, **updates}]}
+
+
+def chat_reply(**updates: Any) -> dict[str, Any]:
+    return {
+        "model": "fixture:latest",
+        "message": {"role": "assistant", "content": json.dumps(VALID_REPORT)},
+        "done": True,
+        "done_reason": "stop",
+        "prompt_eval_count": 100,
+        "eval_count": 80,
+        **updates,
+    }

@@ -8,9 +8,18 @@ from traceincident.domain.reports import (
     ReportInputError,
     ReportNotFoundError,
 )
+from traceincident.domain.storage import StorageBusyError
 
 
 def register_exception_handlers(app: FastAPI) -> None:
+    @app.exception_handler(StorageBusyError)
+    def storage_busy(request: Request, error: StorageBusyError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            headers={"Retry-After": "1"},
+            content={"detail": {"code": "database_busy", "message": str(error)}},
+        )
+
     @app.exception_handler(IncidentNotFoundError)
     def incident_not_found(request: Request, error: IncidentNotFoundError) -> JSONResponse:
         return JSONResponse(

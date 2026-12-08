@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from traceincident.domain.incidents import EvidenceConflictError, Incident, Page
 from traceincident.domain.logs import LogEvent, LogLevel
 from traceincident.storage.models import IncidentRecord, LogRecord
+from traceincident.storage.transactions import commit_write
 
 
 def incident_from_record(record: IncidentRecord) -> Incident:
@@ -35,15 +36,17 @@ class SqlAlchemyIncidentStore:
         self.session = session
 
     def create(self, incident: Incident) -> None:
-        self.session.add(
-            IncidentRecord(
-                id=incident.id,
-                title=incident.title,
-                description=incident.description,
-                created_at=incident.created_at,
+        def insert() -> None:
+            self.session.add(
+                IncidentRecord(
+                    id=incident.id,
+                    title=incident.title,
+                    description=incident.description,
+                    created_at=incident.created_at,
+                )
             )
-        )
-        self.session.commit()
+
+        commit_write(self.session, insert)
 
     def get(self, incident_id: UUID) -> Incident | None:
         record = self.session.get(IncidentRecord, incident_id)
@@ -65,24 +68,25 @@ class SqlAlchemyIncidentStore:
         )
 
     def append_logs(self, incident_id: UUID, events: Sequence[LogEvent]) -> None:
-        self.session.add_all(
-            [
-                LogRecord(
-                    incident_id=incident_id,
-                    event_id=event.event_id,
-                    timestamp=event.timestamp,
-                    service=event.service,
-                    level=event.level.value,
-                    event=event.event,
-                    message=event.message,
-                )
-                for event in events
-            ]
-        )
+        def insert() -> None:
+            self.session.add_all(
+                [
+                    LogRecord(
+                        incident_id=incident_id,
+                        event_id=event.event_id,
+                        timestamp=event.timestamp,
+                        service=event.service,
+                        level=event.level.value,
+                        event=event.event,
+                        message=event.message,
+                    )
+                    for event in events
+                ]
+            )
+
         try:
-            self.session.commit()
+            commit_write(self.session, insert)
         except IntegrityError:
-            self.session.rollback()
             existing = tuple(
                 sorted(
                     self.session.scalars(

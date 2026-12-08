@@ -40,7 +40,8 @@ def test_cli_exports_results_without_touching_development_database(
     database.write_bytes(b"existing development data")
     monkeypatch.setenv("TRACEINCIDENT_DATABASE_URL", f"sqlite:///{database}")
     monkeypatch.setattr(
-        "traceincident.evaluation.__main__.OllamaReportGenerator", lambda *_args: generator
+        "traceincident.evaluation.__main__.OllamaReportGenerator",
+        lambda *_args, **_kwargs: generator,
     )
     output = tmp_path / "results" / "evaluation.json"
 
@@ -64,7 +65,8 @@ def test_cli_failed_checks_return_nonzero_with_saved_results(
     cases = write_case(tmp_path, payload)
     generator.failure = GenerationFailure.TIMEOUT
     monkeypatch.setattr(
-        "traceincident.evaluation.__main__.OllamaReportGenerator", lambda *_args: generator
+        "traceincident.evaluation.__main__.OllamaReportGenerator",
+        lambda *_args, **_kwargs: generator,
     )
     output = tmp_path / "evaluation.json"
 
@@ -98,3 +100,58 @@ def test_cli_rejects_invalid_cases_before_creating_output(
     assert main(["--cases", str(cases), "--output", str(output)]) == 2
     assert not output.exists()
     assert "Evaluation could not run" in capsys.readouterr().err
+
+
+def test_interrupted_evaluation_preserves_completed_results(
+    tmp_path: Path,
+    payload: dict[str, Any],
+    generator: StubReportGenerator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cases = write_case(tmp_path, payload)
+    second = json.loads((cases / "payment.json").read_text())
+    second["id"] = "second-case"
+    (cases / "second.json").write_text(json.dumps(second))
+
+    def interrupt_second_case() -> None:
+        if len(generator.calls) == 2:
+            raise KeyboardInterrupt
+
+    generator.hook = interrupt_second_case
+    monkeypatch.setattr(
+        "traceincident.evaluation.__main__.OllamaReportGenerator",
+        lambda *_args, **_kwargs: generator,
+    )
+    output = tmp_path / "partial.json"
+
+    assert main(["--cases", str(cases), "--output", str(output)]) == 130
+
+    result = EvaluationResult.model_validate_json(output.read_text())
+    assert result.status == "running"
+    assert result.total_cases == 2
+    assert len(result.results) == 1
+    assert not result.passed
+    assert result.results[0].report.state == "succeeded"
+
+
+def test_output_is_saved_before_next_generation_starts(
+    tmp_path: Path,
+    payload: dict[str, Any],
+    generator: StubReportGenerator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cases = write_case(tmp_path, payload)
+    output = tmp_path / "checkpoint.json"
+
+    def check_checkpoint() -> None:
+        result = EvaluationResult.model_validate_json(output.read_text())
+        assert result.status == "running"
+        assert result.results == []
+
+    generator.hook = check_checkpoint
+    monkeypatch.setattr(
+        "traceincident.evaluation.__main__.OllamaReportGenerator",
+        lambda *_args, **_kwargs: generator,
+    )
+    assert main(["--cases", str(cases), "--output", str(output)]) == 0
+    assert EvaluationResult.model_validate_json(output.read_text()).status == "completed"

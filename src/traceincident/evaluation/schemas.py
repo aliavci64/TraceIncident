@@ -41,11 +41,20 @@ class EvaluationCheck(BaseModel):
 class CaseResult(BaseModel):
     case_id: str
     checks: list[EvaluationCheck]
-    review_status: Literal["pending"] = "pending"
+    review_status: Literal["pending", "accepted", "rejected"] = "pending"
+    review_notes: str = ""
     review_questions: list[str]
     report: ReportResponse
     prompt_messages: list[dict[str, str]]
     raw_output: str | None
+
+    @model_validator(mode="after")
+    def review_has_reason(self) -> Self:
+        if self.review_status != "pending" and not self.review_notes.strip():
+            raise ValueError("A completed review requires notes")
+        if self.review_status == "accepted" and self.report.state != "succeeded":
+            raise ValueError("A failed generation cannot be accepted as a report")
+        return self
 
     @property
     def passed(self) -> bool:
@@ -53,10 +62,21 @@ class CaseResult(BaseModel):
 
 
 class EvaluationResult(BaseModel):
-    schema_version: Literal["evaluation.v1"] = "evaluation.v1"
+    schema_version: Literal["evaluation.v1", "evaluation.v2"] = "evaluation.v2"
     dataset_digest: str
+    status: Literal["running", "completed"] = "completed"
+    total_cases: int | None = Field(default=None, ge=1)
     results: list[CaseResult]
 
     @property
     def passed(self) -> bool:
-        return all(result.passed for result in self.results)
+        return (
+            self.status == "completed"
+            and bool(self.results)
+            and (self.total_cases is None or len(self.results) == self.total_cases)
+            and all(result.passed for result in self.results)
+        )
+
+    @property
+    def accepted(self) -> bool:
+        return self.passed and all(result.review_status == "accepted" for result in self.results)

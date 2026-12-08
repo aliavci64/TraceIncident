@@ -72,6 +72,30 @@ class Generation:
 
 
 @dataclass(frozen=True, slots=True)
+class GenerationDiagnostics:
+    raw_output: str | None = None
+    model: str | None = None
+    model_digest: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReportSummary:
+    id: UUID
+    incident_id: UUID
+    state: ReportState
+    created_at: datetime
+    provider: str
+    model: str | None
+    outcome: ReportOutcome | None
+    evidence_count: int
+    error_code: GenerationFailure | None
+    prompt_version: str
+    schema_version: str
+
+
+@dataclass(frozen=True, slots=True)
 class ReportRun:
     id: UUID
     incident_id: UUID
@@ -101,8 +125,11 @@ class ReportRun:
 
 
 class ModelGenerationError(Exception):
-    def __init__(self, code: GenerationFailure) -> None:
+    def __init__(
+        self, code: GenerationFailure, diagnostics: GenerationDiagnostics | None = None
+    ) -> None:
         self.code = code
+        self.diagnostics = diagnostics
         super().__init__(code.value)
 
 

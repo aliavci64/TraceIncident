@@ -1,0 +1,2 @@
+class StorageBusyError(Exception):
+    pass

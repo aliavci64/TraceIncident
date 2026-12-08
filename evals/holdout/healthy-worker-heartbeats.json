@@ -1,0 +1,33 @@
+{
+  "id": "healthy-worker-heartbeats",
+  "incident": {
+    "title": "Review background worker health",
+    "description": "Check whether these records establish a failure."
+  },
+  "evidence": {
+    "events": [
+      {
+        "event_id": "W101",
+        "timestamp": "2026-12-01T10:00:00Z",
+        "service": "worker",
+        "level": "INFO",
+        "event": "heartbeat",
+        "message": "Worker heartbeat sent; 0 pending jobs."
+      },
+      {
+        "event_id": "W102",
+        "timestamp": "2026-12-01T10:00:30Z",
+        "service": "worker",
+        "level": "INFO",
+        "event": "job_completed",
+        "message": "Synthetic job job-18 completed in 120 ms."
+      }
+    ]
+  },
+  "expected_outcome": "insufficient_evidence",
+  "required_finding_event_ids": [],
+  "review_questions": [
+    "Does it avoid inventing an outage, queue backlog, or failing jobs?",
+    "Does it request observed symptoms or failure evidence instead of proposing causes of an unobserved problem?"
+  ]
+}
